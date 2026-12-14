@@ -4,9 +4,9 @@ import matplotlib.pyplot as plt
 
 from glob import glob
 from ntpath import basename
-from scipy.misc import imread
-from skimage.measure import compare_ssim
-from skimage.measure import compare_psnr
+import imageio.v2 as imageio
+from skimage.metrics import structural_similarity
+from skimage.metrics import peak_signal_noise_ratio
 from skimage.color import rgb2gray
 
 
@@ -43,8 +43,8 @@ for fn in sorted(files):
     name = basename(str(fn))
     names.append(name)
 
-    img_gt = (imread(str(fn)) / 255.0).astype(np.float32)
-    img_pred = (imread(path_pred + '/' + basename(str(fn))) / 255.0).astype(np.float32)
+    img_gt = (imageio.imread(str(fn)) / 255.0).astype(np.float32)
+    img_pred = (imageio.imread(path_pred + '/' + basename(str(fn))) / 255.0).astype(np.float32)
 
     img_gt = rgb2gray(img_gt)
     img_pred = rgb2gray(img_pred)
@@ -58,8 +58,8 @@ for fn in sorted(files):
         plt.title('Output')
         plt.show()
 
-    psnr.append(compare_psnr(img_gt, img_pred, data_range=1))
-    ssim.append(compare_ssim(img_gt, img_pred, data_range=1, win_size=51))
+    psnr.append(peak_signal_noise_ratio(img_gt, img_pred, data_range=1))
+    ssim.append(structural_similarity(img_gt, img_pred, data_range=1, win_size=51))
     mae.append(compare_mae(img_gt, img_pred))
     if np.mod(index, 100) == 0:
         print(

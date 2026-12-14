@@ -106,3 +106,4 @@ ENV/
 results
 checkpoints
 datasets
+.idea/

@@ -42,7 +42,7 @@ def stitch_images(inputs, *outputs, img_per_row=2):
 
 def imshow(img, title=''):
     fig = plt.gcf()
-    fig.canvas.set_window_title(title)
+    fig.canvas.manager.set_window_title(title)
     plt.axis('off')
     plt.imshow(img, interpolation='none')
     plt.show()

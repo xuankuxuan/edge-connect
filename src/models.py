@@ -141,13 +141,17 @@ class EdgeModel(BaseModel):
         return outputs
 
     def backward(self, gen_loss=None, dis_loss=None):
+        # 两个反传都走完再更新参数：生成器反传会用到判别器权重，
+        # 若先 step 判别器，PyTorch 会判定该权重被原地改写并报错
         if dis_loss is not None:
-            dis_loss.backward()
-        self.dis_optimizer.step()
-
+            dis_loss.backward(retain_graph=True)
         if gen_loss is not None:
             gen_loss.backward()
-        self.gen_optimizer.step()
+
+        if dis_loss is not None:
+            self.dis_optimizer.step()
+        if gen_loss is not None:
+            self.gen_optimizer.step()
 
 
 class InpaintingModel(BaseModel):
@@ -257,8 +261,8 @@ class InpaintingModel(BaseModel):
         return outputs
 
     def backward(self, gen_loss=None, dis_loss=None):
-        dis_loss.backward()
-        self.dis_optimizer.step()
-
+        dis_loss.backward(retain_graph=True)
         gen_loss.backward()
+
+        self.dis_optimizer.step()
         self.gen_optimizer.step()

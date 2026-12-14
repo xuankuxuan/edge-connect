@@ -76,6 +76,8 @@ def load_config(mode=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--path', '--checkpoints', type=str, default='./checkpoints', help='model checkpoints path (default: ./checkpoints)')
     parser.add_argument('--model', type=int, choices=[1, 2, 3, 4], help='1: edge model, 2: inpaint model, 3: edge-inpaint model, 4: joint model')
+    # 消融开关：显式指定，避免靠改 config.yml 切换基线/SCConv 时记混
+    parser.add_argument('--use_scconv', type=int, choices=[0, 1], default=None, help='1: SCConv backbone, 0: original ResnetBlock')
 
     # test mode
     if mode == 2:
@@ -97,6 +99,9 @@ def load_config(mode=None):
 
     # load config file
     config = Config(config_path)
+
+    if args.use_scconv is not None:
+        config.USE_SCCONV = bool(args.use_scconv)
 
     # train mode
     if mode == 1:

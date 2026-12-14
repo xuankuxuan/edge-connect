@@ -56,7 +56,8 @@ class InceptionV3(nn.Module):
 
         self.blocks = nn.ModuleList()
 
-        inception = models.inception_v3(pretrained=True)
+        # aux_logits 必须保持默认 True：带权重的构造会强制覆写该参数
+        inception = models.inception_v3(weights=models.Inception_V3_Weights.IMAGENET1K_V1)
 
         # Block 0: input to maxpool1
         block0 = [
