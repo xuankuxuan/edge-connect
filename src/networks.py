@@ -1,5 +1,8 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
+
+from .modules.scconv import ScConv
 
 
 class BaseNetwork(nn.Module):
@@ -35,13 +38,43 @@ class BaseNetwork(nn.Module):
         self.apply(init_func)
 
 
+class SCResnetBlock(nn.Module):
+    """把残差块中的第二个 3x3 卷积替换为 ScConv 的重构块。
+
+    保留第一个 3x3 卷积，使每个块仍具备直接的局部空间建模能力；第二个
+    卷积换成 ScConv，用于抑制通道冗余并对已知区域做空间重构。全替换会
+    使块内不再含有标准 3x3 卷积，对边缘/纹理这类局部高频结构损伤过大，
+    故采用半替换。
+    """
+
+    def __init__(self, dim, dilation=1, use_spectral_norm=False):
+        super(SCResnetBlock, self).__init__()
+        self.conv1 = nn.Sequential(
+            nn.ReflectionPad2d(dilation),
+            spectral_norm(nn.Conv2d(dim, dim, kernel_size=3, padding=0, dilation=dilation,
+                                    bias=not use_spectral_norm), use_spectral_norm),
+            nn.InstanceNorm2d(dim, track_running_stats=False),
+            nn.ReLU(True),
+        )
+        self.scconv = ScConv(dim)
+
+    def forward(self, x, mask=None):
+        out = self.conv1(x)
+        out = self.scconv(out, mask)
+        return x + out
+
+
 class InpaintGenerator(BaseNetwork):
-    def __init__(self, residual_blocks=8, init_weights=True):
+    def __init__(self, residual_blocks=8, init_weights=True, use_scconv=True):
         super(InpaintGenerator, self).__init__()
+
+        # 启用 ScConv 时把掩膜通道一并送入，使 SRU 能够区分已知与孔洞区域
+        in_channels = 5 if use_scconv else 4
+        self.use_scconv = use_scconv
 
         self.encoder = nn.Sequential(
             nn.ReflectionPad2d(3),
-            nn.Conv2d(in_channels=4, out_channels=64, kernel_size=7, padding=0),
+            nn.Conv2d(in_channels=in_channels, out_channels=64, kernel_size=7, padding=0),
             nn.InstanceNorm2d(64, track_running_stats=False),
             nn.ReLU(True),
 
@@ -56,7 +89,7 @@ class InpaintGenerator(BaseNetwork):
 
         blocks = []
         for _ in range(residual_blocks):
-            block = ResnetBlock(256, 2)
+            block = SCResnetBlock(256, 2) if use_scconv else ResnetBlock(256, 2)
             blocks.append(block)
 
         self.middle = nn.Sequential(*blocks)
@@ -77,18 +110,28 @@ class InpaintGenerator(BaseNetwork):
         if init_weights:
             self.init_weights()
 
-    def forward(self, x):
-        x = self.encoder(x)
-        x = self.middle(x)
-        x = self.decoder(x)
-        x = (torch.tanh(x) + 1) / 2
+    def forward(self, x, mask=None):
+        features = self.encoder(x)
+        # middle 工作在 1/4 分辨率，掩膜需下采样到同一尺度
+        mid_mask = None
+        if self.use_scconv and mask is not None:
+            mid_mask = F.interpolate(mask, size=features.shape[-2:], mode='nearest')
 
-        return x
+        for block in self.middle:
+            if self.use_scconv:
+                features = block(features, mid_mask)
+            else:
+                features = block(features)
+
+        x = self.decoder(features)
+        return (torch.tanh(x) + 1) / 2
 
 
 class EdgeGenerator(BaseNetwork):
-    def __init__(self, residual_blocks=8, use_spectral_norm=True, init_weights=True):
+    def __init__(self, residual_blocks=8, use_spectral_norm=True, init_weights=True, use_scconv=True):
         super(EdgeGenerator, self).__init__()
+
+        self.use_scconv = use_scconv
 
         self.encoder = nn.Sequential(
             nn.ReflectionPad2d(3),
@@ -107,7 +150,10 @@ class EdgeGenerator(BaseNetwork):
 
         blocks = []
         for _ in range(residual_blocks):
-            block = ResnetBlock(256, 2, use_spectral_norm=use_spectral_norm)
+            if use_scconv:
+                block = SCResnetBlock(256, 2, use_spectral_norm=use_spectral_norm)
+            else:
+                block = ResnetBlock(256, 2, use_spectral_norm=use_spectral_norm)
             blocks.append(block)
 
         self.middle = nn.Sequential(*blocks)
@@ -128,12 +174,20 @@ class EdgeGenerator(BaseNetwork):
         if init_weights:
             self.init_weights()
 
-    def forward(self, x):
-        x = self.encoder(x)
-        x = self.middle(x)
-        x = self.decoder(x)
-        x = torch.sigmoid(x)
-        return x
+    def forward(self, x, mask=None):
+        features = self.encoder(x)
+        mid_mask = None
+        if self.use_scconv and mask is not None:
+            mid_mask = F.interpolate(mask, size=features.shape[-2:], mode='nearest')
+
+        for block in self.middle:
+            if self.use_scconv:
+                features = block(features, mid_mask)
+            else:
+                features = block(features)
+
+        x = self.decoder(features)
+        return torch.sigmoid(x)
 
 
 class Discriminator(BaseNetwork):

@@ -53,6 +53,8 @@ DEFAULT_CONFIG = {
     'CONTENT_LOSS_WEIGHT': 1,       # perceptual loss weight
     'INPAINT_ADV_LOSS_WEIGHT': 0.01,# adversarial loss weight
 
+    'USE_SCCONV': True,             # 生成器骨干是否使用 SCConv 重构残差块
+
     'GAN_LOSS': 'nsgan',            # nsgan | lsgan | hinge
     'GAN_POOL_SIZE': 0,             # fake images pool size
 

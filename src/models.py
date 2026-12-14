@@ -58,7 +58,7 @@ class EdgeModel(BaseModel):
 
         # generator input: [grayscale(1) + edge(1) + mask(1)]
         # discriminator input: (grayscale(1) + edge(1))
-        generator = EdgeGenerator(use_spectral_norm=True)
+        generator = EdgeGenerator(use_spectral_norm=True, use_scconv=config.USE_SCCONV)
         discriminator = Discriminator(in_channels=2, use_sigmoid=config.GAN_LOSS != 'hinge')
         if len(config.GPU) > 1:
             generator = nn.DataParallel(generator, config.GPU)
@@ -137,7 +137,7 @@ class EdgeModel(BaseModel):
         edges_masked = (edges * (1 - masks))
         images_masked = (images * (1 - masks)) + masks
         inputs = torch.cat((images_masked, edges_masked, masks), dim=1)
-        outputs = self.generator(inputs)                                    # in: [grayscale(1) + edge(1) + mask(1)]
+        outputs = self.generator(inputs, masks)                             # in: [grayscale(1) + edge(1) + mask(1)]
         return outputs
 
     def backward(self, gen_loss=None, dis_loss=None):
@@ -156,7 +156,7 @@ class InpaintingModel(BaseModel):
 
         # generator input: [rgb(3) + edge(1)]
         # discriminator input: [rgb(3)]
-        generator = InpaintGenerator()
+        generator = InpaintGenerator(use_scconv=config.USE_SCCONV)
         discriminator = Discriminator(in_channels=3, use_sigmoid=config.GAN_LOSS != 'hinge')
         if len(config.GPU) > 1:
             generator = nn.DataParallel(generator, config.GPU)
@@ -248,8 +248,12 @@ class InpaintingModel(BaseModel):
 
     def forward(self, images, edges, masks):
         images_masked = (images * (1 - masks).float()) + masks
-        inputs = torch.cat((images_masked, edges), dim=1)
-        outputs = self.generator(inputs)                                    # in: [rgb(3) + edge(1)]
+        if self.config.USE_SCCONV:
+            # SCConv 需要掩膜先验来判断哪些位置参与空间重构
+            inputs = torch.cat((images_masked, edges, masks), dim=1)        # in: [rgb(3) + edge(1) + mask(1)]
+        else:
+            inputs = torch.cat((images_masked, edges), dim=1)               # in: [rgb(3) + edge(1)]
+        outputs = self.generator(inputs, masks)
         return outputs
 
     def backward(self, gen_loss=None, dis_loss=None):
