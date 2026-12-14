@@ -182,10 +182,21 @@ class Dataset(torch.utils.data.Dataset):
                 return flist
 
             if os.path.isfile(flist):
-                try:
-                    return np.genfromtxt(flist, dtype=str, encoding='utf-8')
-                except:
-                    return [flist]
+                # 逐行读而不是 genfromtxt：后者按空白切分，路径含空格会被截断。
+                # 相对路径按 flist 所在目录解析，这样整个 datasets/ 搬机器仍然有效。
+                base = os.path.dirname(os.path.abspath(flist))
+                paths = []
+                with open(flist, encoding='utf-8') as f:
+                    for line in f:
+                        p = line.strip()
+                        if not p:
+                            continue
+                        if not os.path.isabs(p):
+                            cand = os.path.join(base, p)
+                            if os.path.exists(cand):
+                                p = cand
+                        paths.append(p)
+                return paths
 
         return []
 

@@ -5,6 +5,27 @@ import torch.nn.functional as F
 from .modules.scconv import ScConv
 
 
+def _pad_to_multiple(x, mask, factor=4):
+    """把 H/W 补齐到 factor 的整数倍，返回 (x, mask, (原高, 原宽))。
+
+    编码器两次 stride-2 卷积会把奇数边长向下取整（178 -> 89 -> 44），
+    解码器按整数倍还原（44 -> 88 -> 176），输入输出尺寸就对不上了。
+    CelebA 原图 178x218 正好踩到这个坑，训练时 INPUT_SIZE=256 把它掩盖了。
+    在生成器内部补齐、出去再裁回原尺寸，比 resize 测试图更合适——
+    后者改变了 PSNR 的评定尺度，和别的论文没法直接比。
+    """
+    h, w = x.shape[-2:]
+    ph = (factor - h % factor) % factor
+    pw = (factor - w % factor) % factor
+    if ph == 0 and pw == 0:
+        return x, mask, (h, w)
+
+    x = F.pad(x, (0, pw, 0, ph), mode='replicate')
+    if mask is not None:
+        mask = F.pad(mask, (0, pw, 0, ph), mode='replicate')
+    return x, mask, (h, w)
+
+
 class BaseNetwork(nn.Module):
     def __init__(self):
         super(BaseNetwork, self).__init__()
@@ -111,6 +132,8 @@ class InpaintGenerator(BaseNetwork):
             self.init_weights()
 
     def forward(self, x, mask=None):
+        x, mask, (oh, ow) = _pad_to_multiple(x, mask)
+
         features = self.encoder(x)
         # middle 工作在 1/4 分辨率，掩膜需下采样到同一尺度
         mid_mask = None
@@ -124,6 +147,7 @@ class InpaintGenerator(BaseNetwork):
                 features = block(features)
 
         x = self.decoder(features)
+        x = x[..., :oh, :ow]
         return (torch.tanh(x) + 1) / 2
 
 
@@ -175,6 +199,8 @@ class EdgeGenerator(BaseNetwork):
             self.init_weights()
 
     def forward(self, x, mask=None):
+        x, mask, (oh, ow) = _pad_to_multiple(x, mask)
+
         features = self.encoder(x)
         mid_mask = None
         if self.use_scconv and mask is not None:
@@ -187,6 +213,7 @@ class EdgeGenerator(BaseNetwork):
                 features = block(features)
 
         x = self.decoder(features)
+        x = x[..., :oh, :ow]
         return torch.sigmoid(x)
 
 
