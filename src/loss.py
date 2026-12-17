@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torchvision.models as models
 
 
@@ -229,3 +230,56 @@ class VGG19(torch.nn.Module):
             'relu5_4': relu5_4,
         }
         return out
+
+
+class FocalFrequencyLoss(nn.Module):
+    r"""
+    Focal frequency loss
+    https://arxiv.org/abs/2012.12821
+
+    把预测图与真值图各自做二维离散傅里叶变换后，逐频率分量计算复数距离，
+    并按归一化空间频率加权：权重随频率升高而增大，强迫网络把优化注意力
+    集中到难以合成的"硬频率"成分（锐利边缘、复杂纹理），缓解修复结果的
+    "涂抹感"。
+    """
+
+    def __init__(self, alpha=1.0, patch_factor=1, focus=1.0):
+        super(FocalFrequencyLoss, self).__init__()
+        self.alpha = alpha          # 整体缩放系数
+        self.patch_factor = patch_factor
+        self.focus = focus          # 频率加权指数：越大越强调高频
+
+    def _tensor2freq(self, x):
+        b, c, h, w = x.shape
+        p = self.patch_factor
+        if p > 1:
+            if h % p != 0 or w % p != 0:
+                h, w = h // p * p, w // p * p
+                x = F.interpolate(x, size=(h, w), mode='bilinear', align_corners=False)
+            ph, pw = h // p, w // p
+            x = torch.stack([x[..., i * ph:(i + 1) * ph, j * pw:(j + 1) * pw]
+                             for i in range(p) for j in range(p)], dim=1)
+        else:
+            x = x.unsqueeze(1)
+        # rfft2 输出尺寸 [h, w//2+1]；norm='ortho' 保证能量守恒
+        return torch.fft.rfft2(x, norm='ortho')
+
+    def _freq_weight(self, h, w, device):
+        # 行方向是完整 fft：索引 i 与 h-i 互为共轭，取 min 得到正频率归一化幅值
+        row = torch.arange(h, device=device)
+        fy = torch.minimum(row, h - row).float() / (h / 2.0)
+        # 列方向是 rfft：0 号列为直流，末列为奈奎斯特频率
+        fx = torch.arange(w, device=device).float() / max(w - 1, 1)
+
+        gy, gx = torch.meshgrid(fy, fx, indexing='ij')
+        r = torch.sqrt(gy ** 2 + gx ** 2) / 2.0 ** 0.5      # 归一化径向频率，约[0,1]
+        weight = r ** self.focus
+        return weight / weight.mean()                       # 均值归一为 1，不失量纲
+
+    def __call__(self, pred, target):
+        pred_freq = self._tensor2freq(pred)
+        target_freq = self._tensor2freq(target)
+
+        err2 = (pred_freq - target_freq).abs() ** 2
+        weight = self._freq_weight(err2.shape[-2], err2.shape[-1], err2.device)
+        return self.alpha * (err2 * weight).mean()

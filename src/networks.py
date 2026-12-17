@@ -85,28 +85,94 @@ class SCResnetBlock(nn.Module):
         return x + out
 
 
+class SFE(nn.Module):
+    """轻量化结构特征编码器（Structure Feature Encoder）。
+
+    输入 1 通道完整边缘图，经三级下采样得到与修复生成器编码器各阶段分辨率
+    对齐的结构特征（1/1、1/2、1/4），每级用 1x1 卷积投影到主干对应通道数。
+    基础通道取 16，参数量仅约 2~3 万，远小于主干，契合"轻量化"卖点：
+    只花极小的参数代价把可靠的结构先验喂给纹理阶段。
+    """
+
+    def __init__(self, base=16, channels=(64, 128, 256)):
+        super(SFE, self).__init__()
+        self.stage1 = nn.Sequential(
+            nn.Conv2d(1, base, 3, padding=1),
+            nn.InstanceNorm2d(base, track_running_stats=False),
+            nn.ReLU(True),
+        )
+        self.stage2 = nn.Sequential(
+            nn.Conv2d(base, base * 2, 4, stride=2, padding=1),
+            nn.InstanceNorm2d(base * 2, track_running_stats=False),
+            nn.ReLU(True),
+        )
+        self.stage3 = nn.Sequential(
+            nn.Conv2d(base * 2, base * 4, 4, stride=2, padding=1),
+            nn.InstanceNorm2d(base * 4, track_running_stats=False),
+            nn.ReLU(True),
+        )
+        self.proj1 = nn.Conv2d(base, channels[0], 1)
+        self.proj2 = nn.Conv2d(base * 2, channels[1], 1)
+        self.proj3 = nn.Conv2d(base * 4, channels[2], 1)
+
+    def forward(self, edge):
+        f1 = self.stage1(edge)          # 1/1
+        f2 = self.stage2(f1)            # 1/2
+        f3 = self.stage3(f2)            # 1/4
+        return [self.proj1(f1), self.proj2(f2), self.proj3(f3)]
+
+
+class ZeroRA(nn.Module):
+    """零初始化残差加法（Zero-initialized Residual Addition）。
+
+    以单个可学习标量把旁路结构特征以残差形式注入主干：增益初始化为 0，
+    训练初期旁路不干扰主干，随训练推移网络自行决定各尺度注入多少，
+    避免多尺度融合一开始就把主干特征带偏、导致训练不稳。
+    """
+
+    def __init__(self):
+        super(ZeroRA, self).__init__()
+        self.gain = nn.Parameter(torch.zeros(1))
+
+    def forward(self, main_feat, side_feat):
+        return main_feat + self.gain * side_feat
+
+
 class InpaintGenerator(BaseNetwork):
-    def __init__(self, residual_blocks=8, init_weights=True, use_scconv=True):
+    def __init__(self, residual_blocks=8, init_weights=True, use_scconv=True, use_sfe=False):
         super(InpaintGenerator, self).__init__()
 
         # 启用 ScConv 时把掩膜通道一并送入，使 SRU 能够区分已知与孔洞区域
         in_channels = 5 if use_scconv else 4
         self.use_scconv = use_scconv
+        self.use_sfe = use_sfe
 
-        self.encoder = nn.Sequential(
-            nn.ReflectionPad2d(3),
-            nn.Conv2d(in_channels=in_channels, out_channels=64, kernel_size=7, padding=0),
-            nn.InstanceNorm2d(64, track_running_stats=False),
-            nn.ReLU(True),
+        self.encoder = nn.ModuleList([
+            # 1/1 阶段：7x7 卷积，分辨率不变
+            nn.Sequential(
+                nn.ReflectionPad2d(3),
+                nn.Conv2d(in_channels=in_channels, out_channels=64, kernel_size=7, padding=0),
+                nn.InstanceNorm2d(64, track_running_stats=False),
+                nn.ReLU(True),
+            ),
+            # 1/2 阶段
+            nn.Sequential(
+                nn.Conv2d(in_channels=64, out_channels=128, kernel_size=4, stride=2, padding=1),
+                nn.InstanceNorm2d(128, track_running_stats=False),
+                nn.ReLU(True),
+            ),
+            # 1/4 阶段
+            nn.Sequential(
+                nn.Conv2d(in_channels=128, out_channels=256, kernel_size=4, stride=2, padding=1),
+                nn.InstanceNorm2d(256, track_running_stats=False),
+                nn.ReLU(True),
+            ),
+        ])
 
-            nn.Conv2d(in_channels=64, out_channels=128, kernel_size=4, stride=2, padding=1),
-            nn.InstanceNorm2d(128, track_running_stats=False),
-            nn.ReLU(True),
-
-            nn.Conv2d(in_channels=128, out_channels=256, kernel_size=4, stride=2, padding=1),
-            nn.InstanceNorm2d(256, track_running_stats=False),
-            nn.ReLU(True)
-        )
+        if use_sfe:
+            # 完整边缘图 → 三个分辨率的轻量结构特征，逐阶段以零初始化残差注入
+            self.sfe = SFE()
+            self.zero_ras = nn.ModuleList([ZeroRA(), ZeroRA(), ZeroRA()])
 
         blocks = []
         for _ in range(residual_blocks):
@@ -131,10 +197,23 @@ class InpaintGenerator(BaseNetwork):
         if init_weights:
             self.init_weights()
 
-    def forward(self, x, mask=None):
+    def forward(self, x, mask=None, edge=None):
         x, mask, (oh, ow) = _pad_to_multiple(x, mask)
 
-        features = self.encoder(x)
+        if self.use_sfe and edge is not None:
+            # 边缘图与输入同尺寸，按同一补齐量对齐，保证三个尺度与主干一致
+            if edge.shape[1] != 1:
+                edge = edge.mean(dim=1, keepdim=True)
+            if edge.shape[-2:] != x.shape[-2:]:
+                edge = F.pad(edge, (0, x.shape[-1] - edge.shape[-1], 0, x.shape[-2] - edge.shape[-2]),
+                             mode='replicate')
+            sfe_feats = self.sfe(edge)
+            features = self.zero_ras[0](self.encoder[0](x), sfe_feats[0])
+            features = self.zero_ras[1](self.encoder[1](features), sfe_feats[1])
+            features = self.zero_ras[2](self.encoder[2](features), sfe_feats[2])
+        else:
+            features = self.encoder[2](self.encoder[1](self.encoder[0](x)))
+
         # middle 工作在 1/4 分辨率，掩膜需下采样到同一尺度
         mid_mask = None
         if self.use_scconv and mask is not None:

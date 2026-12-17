@@ -78,6 +78,9 @@ def load_config(mode=None):
     parser.add_argument('--model', type=int, choices=[1, 2, 3, 4], help='1: edge model, 2: inpaint model, 3: edge-inpaint model, 4: joint model')
     # 消融开关：显式指定，避免靠改 config.yml 切换基线/SCConv 时记混
     parser.add_argument('--use_scconv', type=int, choices=[0, 1], default=None, help='1: SCConv backbone, 0: original ResnetBlock')
+    parser.add_argument('--use_sfe', type=int, choices=[0, 1], default=None, help='1: SFE+ZeroRA 多尺度结构融合（模型2阶段）, 0: 关闭')
+    parser.add_argument('--use_ffl', type=int, choices=[0, 1], default=None, help='1: 焦点频率损失（模型2阶段）, 0: 关闭')
+    parser.add_argument('--ffl_alpha', type=float, default=None, help='FFL 内部缩放系数 alpha（默认取 config.yml 的 FFL_ALPHA）')
 
     # test mode
     if mode == 2:
@@ -102,6 +105,15 @@ def load_config(mode=None):
 
     if args.use_scconv is not None:
         config.USE_SCCONV = bool(args.use_scconv)
+
+    if args.use_sfe is not None:
+        config.USE_SFE = bool(args.use_sfe)
+
+    if args.use_ffl is not None:
+        config.USE_FFL = bool(args.use_ffl)
+
+    if args.ffl_alpha is not None:
+        config.FFL_ALPHA = args.ffl_alpha
 
     # train mode
     if mode == 1:

@@ -54,6 +54,10 @@ DEFAULT_CONFIG = {
     'INPAINT_ADV_LOSS_WEIGHT': 0.01,# adversarial loss weight
 
     'USE_SCCONV': True,             # 生成器骨干是否使用 SCConv 重构残差块
+    'USE_SFE': False,               # 修复生成器是否启用 SFE+ZeroRA 多尺度结构特征融合
+    'USE_FFL': False,               # 是否启用焦点频率损失（仅在模型 2 阶段生效）
+    'FFL_LOSS_WEIGHT': 1.0,         # 焦点频率损失整体权重
+    'FFL_ALPHA': 1.0,               # FFL 内部缩放系数 alpha（alpha * 加权频域距离）
 
     'GAN_LOSS': 'nsgan',            # nsgan | lsgan | hinge
     'GAN_POOL_SIZE': 0,             # fake images pool size

@@ -3,7 +3,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from .networks import InpaintGenerator, EdgeGenerator, Discriminator
-from .loss import AdversarialLoss, PerceptualLoss, StyleLoss
+from .loss import AdversarialLoss, PerceptualLoss, StyleLoss, FocalFrequencyLoss
 
 
 class BaseModel(nn.Module):
@@ -160,7 +160,7 @@ class InpaintingModel(BaseModel):
 
         # generator input: [rgb(3) + edge(1)]
         # discriminator input: [rgb(3)]
-        generator = InpaintGenerator(use_scconv=config.USE_SCCONV)
+        generator = InpaintGenerator(use_scconv=config.USE_SCCONV, use_sfe=config.USE_SFE)
         discriminator = Discriminator(in_channels=3, use_sigmoid=config.GAN_LOSS != 'hinge')
         if len(config.GPU) > 1:
             generator = nn.DataParallel(generator, config.GPU)
@@ -178,6 +178,10 @@ class InpaintingModel(BaseModel):
         self.add_module('perceptual_loss', perceptual_loss)
         self.add_module('style_loss', style_loss)
         self.add_module('adversarial_loss', adversarial_loss)
+
+        if config.USE_FFL:
+            ffl_loss = FocalFrequencyLoss(alpha=float(config.FFL_ALPHA))
+            self.add_module('ffl_loss', ffl_loss)
 
         self.gen_optimizer = optim.Adam(
             params=generator.parameters(),
@@ -239,6 +243,13 @@ class InpaintingModel(BaseModel):
         gen_loss += gen_style_loss
 
 
+        # generator focal frequency loss
+        gen_ffl_loss = 0
+        if self.config.USE_FFL:
+            gen_ffl_loss = self.ffl_loss(outputs, images) * self.config.FFL_LOSS_WEIGHT
+            gen_loss += gen_ffl_loss
+
+
         # create logs
         logs = [
             ("l_d2", dis_loss.item()),
@@ -246,6 +257,7 @@ class InpaintingModel(BaseModel):
             ("l_l1", gen_l1_loss.item()),
             ("l_per", gen_content_loss.item()),
             ("l_sty", gen_style_loss.item()),
+            ("l_ffl", gen_ffl_loss.item() if self.config.USE_FFL else 0.0),
         ]
 
         return outputs, gen_loss, dis_loss, logs
@@ -257,7 +269,7 @@ class InpaintingModel(BaseModel):
             inputs = torch.cat((images_masked, edges, masks), dim=1)        # in: [rgb(3) + edge(1) + mask(1)]
         else:
             inputs = torch.cat((images_masked, edges), dim=1)               # in: [rgb(3) + edge(1)]
-        outputs = self.generator(inputs, masks)
+        outputs = self.generator(inputs, masks, edges if self.config.USE_SFE else None)
         return outputs
 
     def backward(self, gen_loss=None, dis_loss=None):
